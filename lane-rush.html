@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lane Rush</title>
+<meta name="description" content="Lane Rush - free online lane dodging arcade game. Tap left or right to switch lanes, dodge blocks and collect coins. Play on phone or PC.">
+<meta name="robots" content="index, follow">
+<style>
+:root{--bg:#0f1226;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1226}}
+:root[data-theme="dark"]{--bg:#0f1226}
+html,body{height:100%;margin:0;background:var(--bg);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;align-items:center;justify-content:center}
+canvas{display:block}
+</style>
+</head>
+<body>
+<canvas id="g"></canvas>
+<script>
+const c=document.getElementById('g'),x=c.getContext('2d');
+const W=360,H=640,PY=520,L=[60,180,300];
+c.width=W;c.height=H;
+function fit(){const s=Math.min(document.body.clientWidth/W,document.body.clientHeight/H);c.style.width=W*s+'px';c.style.height=H*s+'px'}
+addEventListener('resize',fit);fit();
+
+let st='menu',lane=1,px=L[1],score=0,best=0,speed=260,obs=[],spawn=0,shake=0,parts=[],off=0,overT=0,ac;
+try{best=+localStorage.getItem('lr_best')||0}catch(e){}
+
+function beep(f,d){try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();const o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;g.gain.value=.05;o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+function burst(a,b,col,n){for(let i=0;i<n;i++)parts.push({x:a,y:b,vx:(Math.random()-.5)*300,vy:(Math.random()-.5)*300,l:.6,c:col})}
+function reset(){lane=1;px=L[1];score=0;speed=260;obs=[];spawn=0;parts=[];st='play'}
+function die(){st='over';shake=18;burst(px,PY,'#2de2e6',26);beep(120,.3);score=Math.floor(score);if(score>best){best=score;try{localStorage.setItem('lr_best',best)}catch(e){}}overT=performance.now()}
+function press(d){
+  if(st==='play'){lane=Math.max(0,Math.min(2,lane+d));beep(440,.04)}
+  else if(st==='menu'||performance.now()-overT>500)reset();
+}
+c.addEventListener('pointerdown',e=>{const r=c.getBoundingClientRect();press((e.clientX-r.left)/r.width<.5?-1:1)});
+addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='a')press(-1);
+  else if(e.key==='ArrowRight'||e.key==='d')press(1);
+  else if(e.key===' '||e.key==='Enter')press(0);
+});
+
+function update(dt){
+  px+=(L[lane]-px)*Math.min(1,dt*18);
+  speed+=dt*7;score+=dt*speed/40;
+  spawn-=dt*speed;
+  if(spawn<=0){
+    spawn+=280;
+    const free=Math.floor(Math.random()*3);
+    for(let i=0;i<3;i++)if(i!==free&&Math.random()<.75)obs.push({l:i,y:-60,t:'b'});
+    if(Math.random()<.6)obs.push({l:free,y:-60,t:'c'});
+  }
+  for(let i=obs.length-1;i>=0;i--){
+    const o=obs[i];o.y+=speed*dt;
+    if(Math.abs(o.y-PY)<36&&Math.abs(L[o.l]-px)<44){
+      if(o.t==='c'){score+=10;burst(L[o.l],o.y,'#ffd23f',10);beep(880,.08);obs.splice(i,1);continue}
+      die();return;
+    }
+    if(o.y>H+60)obs.splice(i,1);
+  }
+}
+
+function rr(a,b,w,h,r){x.beginPath();x.roundRect(a,b,w,h,r);x.fill()}
+function tx(s,y,sz,col){x.font='bold '+sz+'px system-ui,sans-serif';x.fillStyle=col||'#fff';x.textAlign='center';x.fillText(s,W/2,y)}
+
+function draw(dt){
+  x.save();
+  if(shake>0){x.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);shake*=.9;if(shake<.5)shake=0}
+  x.fillStyle='#0f1226';x.fillRect(-20,-20,W+40,H+40);
+  x.fillStyle='#171b3a';for(let i=0;i<3;i++)x.fillRect(L[i]-52,0,104,H);
+  off=(off+(st==='play'?speed:60)*dt)%80;
+  x.fillStyle='#2a3070';
+  for(let i=-1;i<9;i++){x.fillRect(118,i*80+off,4,40);x.fillRect(238,i*80+off,4,40)}
+  for(const o of obs){
+    const ox=L[o.l];
+    if(o.t==='b'){x.fillStyle='#ff4d6d';rr(ox-34,o.y-24,68,48,10);x.fillStyle='#ff8fa3';x.fillRect(ox-24,o.y-14,48,6)}
+    else{x.fillStyle='#ffd23f';x.beginPath();x.arc(ox,o.y,14,0,7);x.fill()}
+  }
+  if(st!=='over'){x.shadowColor='#2de2e6';x.shadowBlur=18;x.fillStyle='#2de2e6';rr(px-22,PY-22,44,44,12);x.shadowBlur=0}
+  for(let i=parts.length-1;i>=0;i--){
+    const p=parts[i];p.x+=p.vx*dt;p.y+=p.vy*dt;p.l-=dt;
+    if(p.l<=0){parts.splice(i,1);continue}
+    x.globalAlpha=p.l/.6;x.fillStyle=p.c;x.fillRect(p.x-3,p.y-3,6,6);x.globalAlpha=1;
+  }
+  x.restore();
+  if(st==='play'){tx(Math.floor(score),70,48);tx('BEST '+best,98,16,'#8b93d9')}
+  else{
+    x.fillStyle='rgba(15,18,38,.7)';x.fillRect(0,0,W,H);
+    if(st==='menu'){tx('LANE RUSH',230,52,'#2de2e6');tx('Tap left or right to switch lanes',290,17,'#c9cdf5');tx('Dodge red. Grab gold.',318,17,'#c9cdf5');tx('TAP TO START',410,26)}
+    else{tx('CRASHED',230,48,'#ff4d6d');tx('Score '+score,290,30);tx('Best '+best,326,20,'#ffd23f');tx('TAP TO RETRY',410,26)}
+  }
+}
+
+let last=0;
+function loop(ts){
+  const dt=Math.min(.05,(ts-last)/1000||0);last=ts;
+  if(st==='play')update(dt);
+  draw(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
