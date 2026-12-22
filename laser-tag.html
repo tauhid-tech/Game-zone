@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Laser Tag AR - Real-Life Camera Laser Tag Game</title>
+<meta name="description" content="Laser Tag AR: a free real-life laser tag game. Point your phone camera at friends wearing a QR code and tap fire. Handgun, headshots, 200 HP.">
+<meta name="robots" content="index, follow">
+<style>
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;transition:transform .07s ease-out;will-change:transform}
+#ov{position:fixed;inset:0;pointer-events:none}
+.pan{position:fixed;inset:0;background:rgba(11,14,24,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:20px;z-index:5}
+.hide{display:none}
+button{font:bold 18px system-ui,sans-serif;border:0;border-radius:14px;padding:14px 22px;background:#2de2e6;color:#06222a;-webkit-tap-highlight-color:transparent}
+input{font:18px system-ui,sans-serif;padding:12px;border-radius:12px;border:0;text-align:center;width:220px}
+#fire{position:fixed;right:22px;bottom:calc(26px + env(safe-area-inset-bottom,0px));width:100px;height:100px;border-radius:50%;background:#ff4d6d;color:#fff;font-size:20px;z-index:2;transition:transform .05s}
+#fire.down{transform:scale(.9);background:#ff2a52}
+#rl{position:fixed;right:36px;bottom:calc(140px + env(safe-area-inset-bottom,0px));width:72px;height:72px;border-radius:50%;background:#4da3ff;color:#001a33;font-size:13px;padding:0;z-index:2}
+#mc{position:fixed;left:16px;bottom:calc(26px + env(safe-area-inset-bottom,0px));z-index:2;background:#ffd23f;color:#2a2100;padding:12px 16px;font-size:15px}
+#qrc{width:min(86vw,60vh);height:auto;image-rendering:pixelated;background:#fff}
+#err{color:#ff8fa3;max-width:320px}
+small{color:#9aa3d9;max-width:330px}
+</style>
+</head>
+<body>
+<video id="v" playsinline muted></video>
+<canvas id="ov"></canvas>
+<button id="fire">FIRE</button>
+<button id="rl">RELOAD</button>
+<button id="mc">My code</button>
+
+<div id="join" class="pan">
+  <h1 style="margin:0;color:#2de2e6">LASER TAG AR</h1>
+  <small>Point your camera at another player. Their QR code must be on their screen or printed on their chest. Aim at the code for a body shot, or just above it for a headshot. Everyone must use the same room name.</small>
+  <input id="nm" maxlength="12" placeholder="Your name">
+  <input id="room" maxlength="12" placeholder="Room name (e.g. friends)" value="public">
+  <button id="go">JOIN GAME</button>
+  <div id="err"></div>
+</div>
+<div id="codepan" class="pan hide">
+  <b>Your code. Wear it on your chest so others can see it.</b>
+  <canvas id="qrc"></canvas>
+  <button id="cl">Close</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {getAuth,signInAnonymously} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {getDatabase,ref,get,set,update,push,remove,onValue,onChildAdded,onDisconnect,query,limitToLast} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js';
+
+/* ====== PASTE YOUR FIREBASE SETTINGS HERE (replace this whole block) ====== */
+const firebaseConfig={
+  apiKey:"AIzaSyBJjpHPZQzWQdzvBzfv2xMGrzTGsErvjQo",
+  authDomain:"game-zone-be2b8.firebaseapp.com",
+  databaseURL:"https://game-zone-be2b8-default-rtdb.firebaseio.com",
+  projectId:"game-zone-be2b8",
+  appId:"1:1043863222353:web:e005af7c84be432c97a070"
+};
+/* ========================================================================== */
+
+const $=id=>document.getElementById(id);
+const vid=$('v'),ov=$('ov'),o=ov.getContext('2d');
+const MAXHP=200,MAG=15,RES=150,RELOAD_MS=1600,FIRE_MS=260,RESPAWN_MS=5000;
+let db,base,myRef,uid,me='',joined=false,off=0,joinedAt=0;
+let hpL=MAXHP,kL=0,deadL=0;
+let players=[],det,targets=[],tAt=0,lastFire=0,hitFlash=0,msg='',msgT=0,ac,nb;
+let mag=MAG,res=RES,reloadEnd=0,kick=0,holdT=0,lastDraw=0;
+
+const now=()=>Date.now()+off;
+const AL='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function rc(){let s='';for(let i=0;i<4;i++)s+=AL[Math.floor(Math.random()*AL.length)];return s}
+
+/* ---------- sound and vibration ---------- */
+function AC(){ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume();return ac}
+function tone(f,d,v){try{const a=AC(),s=a.createOscillator(),g=a.createGain();s.type='square';s.frequency.value=f;g.gain.value=v||.05;s.connect(g);g.connect(a.destination);s.start();s.stop(a.currentTime+d)}catch(e){}}
+function shot(){
+  try{
+    const a=AC();
+    if(!nb){nb=a.createBuffer(1,Math.floor(a.sampleRate*.15),a.sampleRate);const d=nb.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3)}
+    const s=a.createBufferSource(),g=a.createGain();s.buffer=nb;g.gain.value=.5;s.connect(g);g.connect(a.destination);s.start();
+    const k=a.createOscillator(),kg=a.createGain();
+    k.frequency.setValueAtTime(160,a.currentTime);k.frequency.exponentialRampToValueAtTime(40,a.currentTime+.12);
+    kg.gain.setValueAtTime(.5,a.currentTime);kg.gain.exponentialRampToValueAtTime(.001,a.currentTime+.12);
+    k.connect(kg);kg.connect(a.destination);k.start();k.stop(a.currentTime+.13);
+  }catch(e){}
+}
+function vib(p){if(navigator.vibrate)navigator.vibrate(p)}
+function say(s){msg=s;msgT=performance.now()+2000}
+function pl(id){return players.find(p=>p[0]===id)}
+function nm(id){const p=pl(id);return p?p[1]:'Player'}
+function dl(p){return Math.max(0,Math.ceil((p[4]-now())/1000))}
+function isDead(id){const p=pl(id);return !!p&&dl(p)>0}
+
+/* ---------- start and network (Firebase) ---------- */
+async function start(){
+  const name=$('nm').value.trim().slice(0,12)||'Player';
+  const room=($('room').value.toLowerCase().replace(/[^a-z0-9]/g,'').slice(0,12))||'public';
+  $('err').textContent='';
+  if(firebaseConfig.apiKey.startsWith('PASTE')){$('err').textContent='Add your Firebase settings inside the file first.';return}
+  AC();
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('err').textContent='The camera needs a secure page (HTTPS).';return}
+  if(!('BarcodeDetector' in window)){$('err').textContent='This browser cannot scan codes. Use Chrome on Android.';return}
+  try{
+    vid.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}},audio:false});
+    await vid.play();
+  }catch(e){$('err').textContent='Camera blocked: allow camera access and try again.';return}
+  det=new BarcodeDetector({formats:['qr_code']});
+  try{await connect(name,room)}catch(e){$('err').textContent='Could not join: '+(e.code||e.message);return}
+  $('join').classList.add('hide');
+  scan();draw();
+}
+
+async function connect(name,room){
+  const app=initializeApp(firebaseConfig);
+  db=getDatabase(app);
+  uid=(await signInAnonymously(getAuth(app))).user.uid;
+  onValue(ref(db,'.info/serverTimeOffset'),s=>{off=s.val()||0});
+  base='rooms/'+room;
+
+  const taken=(await get(ref(db,base+'/players'))).val()||{};
+  do{me=rc()}while(taken[me]);
+  myRef=ref(db,base+'/players/'+me);
+  await set(myRef,{owner:uid,name,hp:MAXHP,k:0,dead:0});
+  onDisconnect(myRef).remove();
+  joinedAt=now();
+  makeQR();
+
+  onValue(ref(db,base+'/players'),s=>{
+    const v=s.val()||{};
+    players=Object.entries(v).map(([c,p])=>[c,p.name||'Player',p.hp,p.k||0,p.dead||0]);
+  });
+
+  /* hits aimed at me: I apply the damage myself */
+  onChildAdded(ref(db,base+'/hits/'+me),s=>{
+    const h=s.val();remove(s.ref);
+    if(!h||deadL>now())return;
+    hpL=Math.max(0,hpL-Math.min(15,+h.dmg||0));
+    hitFlash=performance.now();tone(150,.2,.08);
+    if(hpL<=0){
+      deadL=now()+RESPAWN_MS;vib([300,100,300]);
+      update(myRef,{hp:0,dead:deadL});
+      push(ref(db,base+'/feed'),{from:h.from,to:me,hs:h.hs?1:0,t:now()});
+    }else{vib(150);update(myRef,{hp:hpL})}
+  });
+
+  /* kill feed: the shooter gets the kill point */
+  onChildAdded(query(ref(db,base+'/feed'),limitToLast(5)),s=>{
+    const f=s.val();
+    if(!f||f.t<joinedAt)return;
+    if(f.from===me){kL++;update(myRef,{k:kL});say('ELIMINATED '+nm(f.to));vib(80)}
+    else say(nm(f.from)+' eliminated '+nm(f.to));
+  });
+
+  /* respawn timer */
+  setInterval(()=>{
+    if(deadL&&now()>=deadL){deadL=0;hpL=MAXHP;mag=MAG;res=RES;reloadEnd=0;update(myRef,{hp:MAXHP,dead:0})}
+  },400);
+  joined=true;
+}
+
+/* ---------- scanning (adaptive so slow phones are not overloaded) ---------- */
+async function scan(){
+  const t0=performance.now();
+  try{
+    if(vid.videoWidth){
+      const r=await det.detect(vid);
+      targets=r.map(b=>{const m=/^LA:([A-Z0-9]{4})$/.exec(b.rawValue);return m&&{id:m[1],bb:b.boundingBox}}).filter(Boolean);
+      tAt=performance.now();
+    }
+  }catch(e){}
+  setTimeout(scan,Math.max(90,performance.now()-t0));
+}
+
+/* body zone = around the code, head zone = just above it */
+function aimed(){
+  if(performance.now()-tAt>600)return null;
+  const cx=vid.videoWidth/2,cy=vid.videoHeight/2;
+  for(const t of targets){
+    if(t.id===me||isDead(t.id))continue;
+    const b=t.bb,w=b.width,h=b.height;
+    if(cx<b.x-.3*w||cx>b.x+1.3*w)continue;
+    if(cy>=b.y-.3*h&&cy<=b.y+1.3*h)return{id:t.id,hs:false};
+    if(cy>=b.y-1.3*h&&cy<b.y-.3*h)return{id:t.id,hs:true};
+  }
+  return null;
+}
+
+/* ---------- gun logic ---------- */
+function reload(){
+  const n=performance.now();
+  if(reloadEnd>n||mag>=MAG||res<=0)return;
+  reloadEnd=n+RELOAD_MS;tone(300,.05,.06);setTimeout(()=>tone(520,.05,.06),RELOAD_MS-200);vib(40);
+}
+function fire(){
+  const n=performance.now();
+  if(n-lastFire<FIRE_MS||!joined||reloadEnd>n||deadL>now())return;
+  if(mag<=0){if(res>0)reload();else{say('NO AMMO');tone(120,.05,.05)}return}
+  lastFire=n;mag--;kick=1;shot();vib(25);
+  vid.style.transform='translateY(-7px) scale(1.015)';setTimeout(()=>{vid.style.transform=''},70);
+  const t=aimed();
+  if(t){
+    const dmg=t.hs?15:7+(Math.random()<.5?0:1);
+    push(ref(db,base+'/hits/'+t.id),{from:me,dmg,hs:t.hs?1:0,t:now()});
+    say(t.hs?'HEADSHOT -'+dmg:'HIT '+nm(t.id)+' -'+dmg);tone(t.hs?1100:800,.08,.06);vib(60);
+  }else say('Miss');
+  if(mag===0&&res>0)setTimeout(reload,250);
+}
+
+function makeQR(){
+  if(typeof qrcode==='undefined')return;
+  const q=qrcode(0,'M');q.addData('LA:'+me);q.make();
+  const n=q.getModuleCount(),m=10,pad=4,sz=(n+pad*2)*m,cv=$('qrc');
+  cv.width=cv.height=sz;
+  const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,sz,sz);g.fillStyle='#000';
+  for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))g.fillRect((c+pad)*m,(r+pad)*m,m,m);
+}
+
+/* ---------- drawing (capped at about 30 fps to stay smooth on low-end phones) ---------- */
+function drawGun(W,H,n){
+  const k=Math.max(.8,Math.min(1.4,Math.min(W,H*.6)/360))*.62;
+  let dy=0,rt=0;
+  if(reloadEnd>n){const p=1-(reloadEnd-n)/RELOAD_MS,s=Math.sin(p*Math.PI);dy=s*90*k;rt=-s*.6}
+  kick*=.8;dy+=kick*26*k;rt-=kick*.1;
+  o.save();o.translate(W*.58,H+10*k+dy);o.rotate(rt);
+  o.fillStyle='#d9a77f';o.beginPath();o.moveTo(-70*k,0);o.lineTo(-44*k,-120*k);o.lineTo(44*k,-120*k);o.lineTo(70*k,0);o.closePath();o.fill();
+  o.fillStyle='#2a3050';o.fillRect(-78*k,-40*k,156*k,50*k);
+  o.fillStyle='#e0b18a';o.beginPath();o.ellipse(0,-140*k,48*k,52*k,0,0,6.283);o.fill();
+  o.fillStyle='#2b2f3a';o.beginPath();o.moveTo(-24*k,-170*k);o.lineTo(-16*k,-330*k);o.lineTo(16*k,-330*k);o.lineTo(24*k,-170*k);o.closePath();o.fill();
+  o.fillStyle='#4a5060';o.fillRect(-3*k,-322*k,6*k,150*k);
+  o.fillStyle='#111';o.fillRect(-6*k,-342*k,12*k,14*k);o.fillRect(-14*k,-192*k,10*k,8*k);o.fillRect(4*k,-192*k,10*k,8*k);
+  o.fillStyle='#d19a72';o.beginPath();o.ellipse(-36*k,-150*k,12*k,30*k,.3,0,6.283);o.fill();
+  if(n-lastFire<70){
+    o.fillStyle='rgba(255,200,70,.9)';o.beginPath();o.arc(0,-350*k,24*k,0,6.283);o.fill();
+    o.fillStyle='#fff';o.beginPath();o.arc(0,-350*k,10*k,0,6.283);o.fill();
+  }
+  o.restore();
+}
+
+function draw(){
+  const n=performance.now();
+  if(n-lastDraw<30){requestAnimationFrame(draw);return}
+  lastDraw=n;
+  if(reloadEnd&&n>=reloadEnd){const k=Math.min(MAG-mag,res);mag+=k;res-=k;reloadEnd=0}
+  if(ov.width!==innerWidth||ov.height!==innerHeight){ov.width=innerWidth;ov.height=innerHeight}
+  const W=ov.width,H=ov.height;
+  o.clearRect(0,0,W,H);
+  const vw=vid.videoWidth||1,vh=vid.videoHeight||1,s=Math.max(W/vw,H/vh),ox=(W-vw*s)/2,oy=(H-vh*s)/2;
+  const aim=aimed();
+
+  o.textAlign='left';o.font='bold 14px system-ui,sans-serif';
+  if(n-tAt<600)for(const t of targets){
+    if(t.id===me)continue;
+    const b=t.bb,bx=b.x*s+ox,by=b.y*s+oy,bw=b.width*s,on=aim&&aim.id===t.id;
+    o.strokeStyle=on?(aim.hs?'#ff9f1c':'#3dff7a'):'#ffd23f';o.lineWidth=3;
+    o.strokeRect(bx,by,bw,b.height*s);
+    o.fillStyle=o.strokeStyle;o.fillText(nm(t.id),bx,by-18);
+    const tp=pl(t.id);
+    if(tp){o.fillStyle='rgba(0,0,0,.6)';o.fillRect(bx,by-14,bw,7);o.fillStyle='#ff4d6d';o.fillRect(bx,by-14,bw*Math.max(0,tp[2])/MAXHP,7)}
+  }
+
+  const cx=W/2,cy=H/2,r=26+kick*8;
+  o.strokeStyle=aim?(aim.hs?'#ff9f1c':'#3dff7a'):'#fff';o.lineWidth=2;o.beginPath();o.arc(cx,cy,r,0,6.283);
+  o.moveTo(cx-40,cy);o.lineTo(cx-14,cy);o.moveTo(cx+14,cy);o.lineTo(cx+40,cy);
+  o.moveTo(cx,cy-40);o.lineTo(cx,cy-14);o.moveTo(cx,cy+14);o.lineTo(cx,cy+40);o.stroke();
+  if(aim&&aim.hs){o.textAlign='center';o.fillStyle='#ff9f1c';o.fillText('HEAD',cx,cy-50)}
+
+  drawGun(W,H,n);
+  if(n-hitFlash<300){o.fillStyle='rgba(255,0,40,.35)';o.fillRect(0,0,W,H)}
+
+  if(joined){
+    o.fillStyle='rgba(0,0,0,.55)';o.fillRect(14,14,MAXHP,16);
+    o.fillStyle=hpL>60?'#3dff7a':'#ff4d6d';o.fillRect(14,14,Math.max(0,hpL),16);
+    o.textAlign='left';o.font='bold 12px system-ui,sans-serif';o.fillStyle='#fff';o.fillText('HP '+hpL,18,27);
+    o.font='bold 22px system-ui,sans-serif';o.fillStyle=mag<=3?'#ff4d6d':'#fff';o.fillText(mag+' / '+res,14,62);
+    o.font='bold 15px system-ui,sans-serif';o.fillStyle='#fff';o.fillText('Kills '+kL,14,84);
+    if(reloadEnd>n){o.textAlign='center';o.font='bold 18px system-ui,sans-serif';o.fillStyle='#ffd23f';o.fillText('RELOADING...',cx,cy+62)}
+    if(deadL>now()){
+      o.fillStyle='rgba(0,0,0,.65)';o.fillRect(0,0,W,H);o.textAlign='center';
+      o.font='bold 34px system-ui,sans-serif';o.fillStyle='#ff4d6d';o.fillText('ELIMINATED',cx,cy-10);
+      o.font='20px system-ui,sans-serif';o.fillStyle='#fff';o.fillText('Back in '+Math.ceil((deadL-now())/1000)+'s',cx,cy+26);
+    }
+  }
+  o.textAlign='right';o.font='bold 14px system-ui,sans-serif';o.fillStyle='#fff';
+  [...players].sort((a,b)=>b[3]-a[3]).slice(0,5).forEach((p,i)=>o.fillText(p[1]+'  '+p[3],W-14,28+i*18));
+  if(n<msgT){o.textAlign='center';o.font='bold 22px system-ui,sans-serif';o.fillStyle='#ffd23f';o.fillText(msg,cx,120)}
+  requestAnimationFrame(draw);
+}
+
+/* ---------- buttons ---------- */
+const fb=$('fire');
+function holdStart(e){e.preventDefault();fb.classList.add('down');fire();clearInterval(holdT);holdT=setInterval(fire,FIRE_MS+10)}
+function holdEnd(){fb.classList.remove('down');clearInterval(holdT)}
+fb.addEventListener('pointerdown',holdStart);
+['pointerup','pointerleave','pointercancel'].forEach(ev=>fb.addEventListener(ev,holdEnd));
+fb.addEventListener('contextmenu',e=>e.preventDefault());
+$('go').onclick=start;
+$('rl').onclick=reload;
+$('mc').onclick=()=>$('codepan').classList.remove('hide');
+$('cl').onclick=()=>$('codepan').classList.add('hide');
+</script>
+</body>
+</html>
